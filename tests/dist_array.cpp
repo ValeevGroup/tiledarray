@@ -1580,6 +1580,44 @@ BOOST_AUTO_TEST_CASE(live_storage_size_in_world) {
   world.gop.fence();
 }
 
+// an array that the deferred cleanup of a fence destroys as a side effect, by
+// destroying an object that owns it, may still be held on another rank until
+// the next fence: it is deleted only once every rank has dropped it, as when
+// destroyed elsewhere
+BOOST_AUTO_TEST_CASE(deleted_by_deferred_cleanup_while_held_elsewhere) {
+  using ArrayT = DistArray<Tensor<double>, DensePolicy>;
+  auto& world = get_default_world();
+  world.gop.fence();
+
+  const TiledRange trange({{0, 2, 5, 7}, {0, 5, 7, 10, 12}});
+  struct Owner {
+    ArrayT array;
+  };
+  ArrayT held_on_rank0;
+  {
+    ArrayT array(world, trange);
+    array.fill(3.0);
+    world.gop.fence();
+    if (world.rank() == 0) held_on_rank0 = array;
+    auto owner = std::make_shared<Owner>(Owner{std::move(array)});
+    madness::detail::deferred_cleanup(world, owner);
+  }
+  // destroys the owner, hence (except on rank 0) the last reference to array
+  world.gop.fence();
+
+  // rank 0 fetches the tiles of the other ranks; like any array, it must be
+  // dropped on every rank before the next fence
+  if (world.rank() == 0) {
+    for (std::size_t ord = 0; ord != trange.tiles_range().volume(); ++ord) {
+      const auto tile = held_on_rank0.find(ord).get();
+      BOOST_CHECK_EQUAL(tile.range(), trange.make_tile_range(ord));
+      for (const auto& element : tile) BOOST_CHECK_EQUAL(element, 3.0);
+    }
+    held_on_rank0 = ArrayT();
+  }
+  world.gop.fence();
+}
+
 BOOST_FIXTURE_TEST_CASE(fill_zero_sparse, ArrayFixture) {
   // construct a sparse array with some non-zero tiles and fill it
   SpArrayN as(world, tr, TiledArray::SparseShape<float>(shape_tensor, tr));

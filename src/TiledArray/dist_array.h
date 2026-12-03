@@ -2357,6 +2357,7 @@ class DistArray : public madness::archive::ParallelSerializableObject {
     if (pimpl_) {
       if (defer_deleter_to_next_fence_) {
         TA_ASSERT(World::exists(&this->world()));
+        pimpl_->mark_deleter_deferred_to_fence();
         madness::detail::deferred_cleanup(
             this->world(), pimpl_,
             /* do_not_check_that_pimpl_is_unique = */ true);

@@ -33,6 +33,7 @@
 #include <TiledArray/type_traits.h>
 #include <TiledArray/util/function.h>
 
+#include <atomic>
 #include <map>
 
 namespace TiledArray {
@@ -461,8 +462,22 @@ class ArrayImpl : public TensorImpl<Policy>,
 
  private:
   storage_type data_;  ///< Tile container
+  /// set once a DistArray hands this to the deferred cleanup of its World
+  /// (see DistArray::defer_deleter_to_next_fence() ); read by lazy_deleter()
+  std::atomic<bool> deleter_deferred_to_fence_ = false;
 
  public:
+  /// Marks this as destroyed by the deferred cleanup of a fence of its World,
+  /// on every rank (see DistArray::defer_deleter_to_next_fence() )
+  void mark_deleter_deferred_to_fence() {
+    deleter_deferred_to_fence_.store(true, std::memory_order_relaxed);
+  }
+
+  /// \return true if mark_deleter_deferred_to_fence() was called
+  bool deleter_deferred_to_fence() const {
+    return deleter_deferred_to_fence_.load(std::memory_order_relaxed);
+  }
+
   /// \return the state this array keeps for its tiles (see
   ///         array_element_traits)
   const auto& element_state() const { return data_.element_state(); }
@@ -485,9 +500,10 @@ class ArrayImpl : public TensorImpl<Policy>,
         world.await([&]() { return (pimpl->num_live_ds() == 0); }, true);
 
         // Fast path when invoked from inside the fence's deferred-cleanup
-        // phase: the global-termination protocol has already established
-        // global quiescence (no in-flight AM, all ranks at the same point),
-        // and symmetric collective use of `defer_deleter_to_next_fence()`
+        // phase for a pimpl that a DistArray deferred to that cleanup: the
+        // global-termination protocol has already established global
+        // quiescence (no in-flight AM, all ranks at the same point), and
+        // symmetric collective use of `defer_deleter_to_next_fence()`
         // guarantees every rank has this same pimpl in its deferred list
         // and so reaches this same delete in lockstep. The cross-rank
         // lazy_sync handshake below is therefore redundant; it would also
@@ -496,7 +512,14 @@ class ArrayImpl : public TensorImpl<Policy>,
         // that would later be run by some unrelated fence -- against freed
         // state if this world is destroyed before then (e.g. einsum's
         // per-Hadamard sub-Worlds).
-        if (world.gop.is_in_do_cleanup()) {
+        //
+        // A pimpl that was not deferred, but whose last reference on this
+        // rank is dropped during the cleanup (e.g. by the destructor of
+        // another deferred object that owns a DistArray), takes the
+        // handshake: another rank may still hold the array, and may still
+        // request its tiles from this rank.
+        if (world.gop.is_in_do_cleanup() &&
+            pimpl->deleter_deferred_to_fence()) {
           delete pimpl;
           cleanup_counter_--;
           return;

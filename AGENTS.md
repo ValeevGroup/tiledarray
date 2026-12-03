@@ -379,6 +379,11 @@ from the main thread unless you have a specific reason.
   unnecessarily pins memory. Eager-but-still-lazy destruction is
   implemented in `ArrayImpl::lazy_deleter` (see `array_impl.h`).
   Non-experts should not call `defer_deleter_to_next_fence()` directly.
+  Inside a fence's deferred cleanup, `lazy_deleter` deletes at once
+  (no cross-rank `lazy_sync`) only an impl that was itself deferred;
+  an impl whose last local handle is dropped there as a side effect
+  (another deferred object owned it) may still be held on another
+  rank until the next fence, so it takes the `lazy_sync` handshake.
 - **Not thread-safe for concurrent mutation.** Read-only access across
   threads is fine; mutation should be driven from tasks or the main
   thread. Callback forms (`for_each`, `for_each_inplace`, `init_tiles`)
