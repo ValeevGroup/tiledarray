@@ -152,8 +152,8 @@ class TensorImpl : private NO_DEFAULTS {
         local_nnz_ = local_size();
       else {
         ordinal_type count = 0;
-        for (auto&& idx : trange_.tiles_range()) {
-          if (is_local(idx) && !is_zero(idx)) ++count;
+        for (const auto ord : *pmap_) {
+          if (!shape_->is_zero(ord)) ++count;
         }
         local_nnz_ = count;
       }
