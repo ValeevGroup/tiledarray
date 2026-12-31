@@ -13,8 +13,11 @@
 #include "TiledArray/math/linalg/lu.h"
 #include "TiledArray/math/linalg/svd.h"
 
+#include "TiledArray/math/linalg/rank-local.h"
+
 namespace TA = TiledArray;
 namespace non_dist = TA::math::linalg::non_distributed;
+namespace rank_local = TA::math::linalg::rank_local;
 
 #if TILEDARRAY_HAS_SCALAPACK
 namespace scalapack = TA::math::linalg::scalapack;
@@ -1112,6 +1115,252 @@ BOOST_AUTO_TEST_CASE(cholesky_qr) {
 
   double tol = N * N * std::numeric_limits<double>::epsilon();
   cholesky_qr_test(ref_ta, tol);
+
+  GlobalFixture::world->gop.fence();
+}
+
+namespace {
+
+/// a full-rank \p m by \p n matrix with entries of order 1, the same in every
+/// run
+template <typename T>
+rank_local::Matrix<T> robust_svd_test_matrix(Eigen::Index m, Eigen::Index n) {
+  using real_type = TA::detail::real_t<T>;
+  std::mt19937 engine(17 + 101 * m + n);
+  std::uniform_real_distribution<real_type> dist(-1, 1);
+  rank_local::Matrix<T> A(m, n);
+  for (Eigen::Index c = 0; c != n; ++c)
+    for (Eigen::Index r = 0; r != m; ++r) {
+      if constexpr (TA::detail::is_complex_v<T>)
+        A(r, c) = T(dist(engine), dist(engine));
+      else
+        A(r, c) = dist(engine);
+    }
+  return A;
+}
+
+/// checks rank_local::robust_svd of an \p m by \p n matrix for every
+/// combination of the singular vectors that can be requested
+template <typename T>
+void robust_svd_test(Eigen::Index m, Eigen::Index n) {
+  using real_type = TA::detail::real_t<T>;
+  using Matrix = rank_local::Matrix<T>;
+  using Job = rank_local::Job;
+  const Eigen::Index k = std::min(m, n);
+  const Matrix A = robust_svd_test_matrix<T>(m, n);
+  const real_type tol =
+      100 * std::max(m, n) * std::numeric_limits<real_type>::epsilon();
+  const real_type norm = A.norm();
+
+  // the singular values, by the QR iteration
+  std::vector<real_type> S_ref;
+  {
+    Matrix A_copy = A;
+    rank_local::svd<T>(A_copy, S_ref, nullptr, nullptr);
+  }
+  BOOST_REQUIRE_EQUAL(S_ref.size(), static_cast<std::size_t>(k));
+
+  for (const Job jobu : {Job::NoVec, Job::SomeVec, Job::AllVec})
+    for (const Job jobvt : {Job::NoVec, Job::SomeVec, Job::AllVec}) {
+      BOOST_TEST_CONTEXT("m=" << m << " n=" << n << " jobu=" << char(jobu)
+                              << " jobvt=" << char(jobvt)) {
+        Matrix A_copy = A, U, VT;
+        std::vector<real_type> S;
+        rank_local::robust_svd(jobu, jobvt, A_copy, S, &U, &VT);
+
+        BOOST_REQUIRE_EQUAL(S.size(), static_cast<std::size_t>(k));
+        for (Eigen::Index i = 0; i != k; ++i) {
+          BOOST_CHECK(S[i] >= 0);
+          if (i != 0) BOOST_CHECK(S[i] <= S[i - 1]);
+          BOOST_CHECK_SMALL(S[i] - S_ref[i], tol * S_ref[0]);
+        }
+
+        // the sizes are those of rank_local::svd
+        if (jobu != Job::NoVec) {
+          BOOST_REQUIRE_EQUAL(U.rows(), m);
+          BOOST_REQUIRE_EQUAL(U.cols(), jobu == Job::AllVec ? m : k);
+          BOOST_CHECK_SMALL(
+              (U.adjoint() * U - Matrix::Identity(U.cols(), U.cols())).norm(),
+              tol);
+        }
+        if (jobvt != Job::NoVec) {
+          BOOST_REQUIRE_EQUAL(VT.rows(), jobvt == Job::AllVec ? n : k);
+          BOOST_REQUIRE_EQUAL(VT.cols(), n);
+          BOOST_CHECK_SMALL(
+              (VT * VT.adjoint() - Matrix::Identity(VT.rows(), VT.rows()))
+                  .norm(),
+              tol);
+        }
+        if (jobu != Job::NoVec && jobvt != Job::NoVec) {
+          const Eigen::Map<const Eigen::Matrix<real_type, Eigen::Dynamic, 1>>
+              sigma(S.data(), k);
+          const Matrix USVT =
+              U.leftCols(k) * sigma.asDiagonal() * VT.topRows(k);
+          BOOST_CHECK_SMALL((A - USVT).norm(), tol * norm);
+        }
+      }
+    }
+
+  // without the job arguments: all singular vectors that are asked for
+  {
+    Matrix A_copy = A, U, VT;
+    std::vector<real_type> S;
+    rank_local::robust_svd<T>(A_copy, S, &U, &VT);
+    BOOST_CHECK_EQUAL(U.cols(), m);
+    BOOST_CHECK_EQUAL(VT.rows(), n);
+    A_copy = A;
+    rank_local::robust_svd<T>(A_copy, S, nullptr, nullptr);
+    BOOST_REQUIRE_EQUAL(S.size(), static_cast<std::size_t>(k));
+    for (Eigen::Index i = 0; i != k; ++i)
+      BOOST_CHECK_SMALL(S[i] - S_ref[i], tol * S_ref[0]);
+  }
+}
+
+}  // namespace
+
+BOOST_AUTO_TEST_CASE(robust_svd_rank_local) {
+  // more rows than columns, square, and fewer rows than columns
+  for (const auto& [m, n] :
+       {std::pair{7, 4}, std::pair{5, 5}, std::pair{4, 7}, std::pair{1, 1}}) {
+    robust_svd_test<double>(m, n);
+    robust_svd_test<float>(m, n);
+#ifdef TILEDARRAY_HAS_COMPLEX_ROBUST_SVD
+    robust_svd_test<std::complex<double>>(m, n);
+    robust_svd_test<std::complex<float>>(m, n);
+#endif
+  }
+
+  using Matrix = rank_local::Matrix<double>;
+  using Job = rank_local::Job;
+  // a matrix without columns has no singular values
+  {
+    Matrix A(3, 0), U, VT;
+    std::vector<double> S{1.0};
+    rank_local::robust_svd(A, S, &U, &VT);
+    BOOST_CHECK(S.empty());
+    BOOST_CHECK(U.isApprox(Matrix::Identity(3, 3)));
+    BOOST_CHECK_EQUAL(VT.size(), 0);
+  }
+  // singular vectors need somewhere to go
+  {
+    Matrix A = robust_svd_test_matrix<double>(3, 2), U;
+    std::vector<double> S;
+    Matrix* const null = nullptr;
+    BOOST_CHECK_THROW(
+        rank_local::robust_svd(Job::SomeVec, Job::NoVec, A, S, null, null),
+        lapack::Error);
+    BOOST_CHECK_THROW(
+        rank_local::robust_svd(Job::NoVec, Job::AllVec, A, S, &U, null),
+        lapack::Error);
+  }
+}
+
+BOOST_AUTO_TEST_CASE(robust_svd_relative_accuracy) {
+  using Matrix = rank_local::Matrix<double>;
+  using Job = rank_local::Job;
+  // A = Q R D P: Q has orthonormal columns, R is unit upper triangular (well
+  // conditioned, not orthogonal), D = diag(1, 1e-9, 1e-18, 1e-27) scales the
+  // columns and P permutes them. To a relative 1e-18 the singular values are
+  // the diagonal of D and the left singular vectors are the columns of Q.
+  // svd() (xGESVD) does not compute the small singular values of such a matrix
+  // to any relative accuracy unless its columns are ordered by decreasing
+  // scale.
+  const Eigen::Index m = 6, n = 4;
+  Matrix Q = robust_svd_test_matrix<double>(m, n), R_not_used;
+  rank_local::householder_qr<true>(Q, R_not_used);
+  Matrix R = Matrix::Identity(n, n);
+  for (Eigen::Index c = 0; c != n; ++c)
+    for (Eigen::Index r = 0; r != c; ++r) R(r, c) = 0.5;
+  const Matrix QR = Q * R;
+  Eigen::VectorXd scale(n);
+  for (Eigen::Index i = 0; i != n; ++i) scale(i) = std::pow(10.0, -9.0 * i);
+
+  using Order = std::array<Eigen::Index, 4>;
+  for (const Order& column :
+       {Order{0, 1, 2, 3}, Order{3, 2, 1, 0}, Order{2, 0, 3, 1}}) {
+    BOOST_TEST_CONTEXT("columns " << column[0] << column[1] << column[2]
+                                  << column[3]) {
+      Matrix A(m, n);
+      for (Eigen::Index i = 0; i != n; ++i)
+        A.col(column[i]) = scale(i) * QR.col(i);
+
+      Matrix A_copy = A, U, VT;
+      std::vector<double> S;
+      rank_local::robust_svd(Job::SomeVec, Job::SomeVec, A_copy, S, &U, &VT);
+
+      BOOST_REQUIRE_EQUAL(S.size(), static_cast<std::size_t>(n));
+      const Eigen::Map<const Eigen::VectorXd> sigma(S.data(), n);
+      const Matrix USVT = U * sigma.asDiagonal() * VT;
+      for (Eigen::Index i = 0; i != n; ++i) {
+        BOOST_CHECK_CLOSE_FRACTION(S[i], scale(i), 1e-12);
+        const double sign = U.col(i).dot(Q.col(i)) > 0 ? 1 : -1;
+        BOOST_CHECK_SMALL((U.col(i) - sign * Q.col(i)).norm(), 1e-12);
+        // every column is recovered to the accuracy of its own scale
+        BOOST_CHECK_SMALL((A.col(i) - USVT.col(i)).norm(),
+                          1e-12 * A.col(i).norm());
+      }
+    }
+  }
+}
+
+BOOST_AUTO_TEST_CASE(robust_svd_array) {
+  GlobalFixture::world->gop.fence();
+
+  auto trange = gen_trange(N, {128ul});
+
+  auto ref_ta = TA::make_array<TA::TArray<double>>(
+      *GlobalFixture::world, trange,
+      [this](TA::Tensor<double>& t, TA::Range const& range) -> double {
+        return this->make_ta_reference(t, range);
+      });
+
+  std::vector exact_singular_values = exact_evals;
+  std::sort(exact_singular_values.begin(), exact_singular_values.end(),
+            std::greater<double>());
+  const double tol = N * N * std::numeric_limits<double>::epsilon();
+  auto check_singular_values = [&](const std::vector<double>& S) {
+    BOOST_REQUIRE_EQUAL(S.size(), static_cast<std::size_t>(N));
+    for (int64_t i = 0; i < N; ++i)
+      BOOST_CHECK_SMALL(std::abs(S[i] - exact_singular_values[i]), tol);
+  };
+
+  {
+    auto S = TA::robust_svd<TA::SVD::ValuesOnly>(ref_ta, trange, trange);
+    check_singular_values(S);
+  }
+  {
+    auto [S, U] = TA::robust_svd<TA::SVD::LeftVectors>(ref_ta, trange, trange);
+    check_singular_values(S);
+    BOOST_CHECK(U.trange() == trange);
+  }
+  {
+    auto [S, VT] =
+        TA::robust_svd<TA::SVD::RightVectors>(ref_ta, trange, trange);
+    check_singular_values(S);
+    BOOST_CHECK(VT.trange() == trange);
+  }
+  {
+    auto [S, U, VT] =
+        TA::robust_svd<TA::SVD::AllVectors>(ref_ta, trange, trange);
+    check_singular_values(S);
+
+    // A = U S VT
+    auto S_diag = TA::diagonal_array<TA::TArray<double>>(
+        *GlobalFixture::world, trange, S.begin(), S.end());
+    TA::TArray<double> err;
+    err("i,j") = ref_ta("i,j") - U("i,k") * S_diag("k,l") * VT("l,j");
+    BOOST_CHECK_SMALL(TA::norm2(err), tol * TA::norm2(ref_ta));
+  }
+
+  // only LAPACK provides it
+  {
+    const auto backend = TA::get_linalg_backend();
+    TA::set_linalg_backend(TA::LinearAlgebraBackend::ScaLAPACK);
+    BOOST_CHECK_THROW(
+        TA::robust_svd<TA::SVD::ValuesOnly>(ref_ta, trange, trange),
+        TA::Exception);
+    TA::set_linalg_backend(backend);
+  }
 
   GlobalFixture::world->gop.fence();
 }

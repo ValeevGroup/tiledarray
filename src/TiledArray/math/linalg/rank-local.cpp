@@ -26,6 +26,11 @@
 #include <TiledArray/math/lapack.h>
 #include <TiledArray/math/linalg/rank-local.h>
 
+// the Fortran LAPACK, for what LAPACK++ does not wrap
+#include <lapack/fortran.h>
+
+#include <algorithm>
+
 template <class F, typename... Args>
 inline int ta_lapack_fortran_call(F f, Args... args) {
   lapack_int info;
@@ -214,6 +219,129 @@ void svd(Job jobu, Job jobvt, Matrix<T>& A,
   TA_LAPACK(gesvd, jobu, jobvt, m, n, a, lda, s, u, ldu, vt, ldvt);
 }
 
+namespace {
+
+/// xGEJSV of an \p m by \p n matrix, `m >= n`
+/// \return the factor that multiplies \p sva to give the singular values
+template <typename T>
+TiledArray::detail::real_t<T> gejsv_fortran(char jobu, char jobv, lapack_int m,
+                                            lapack_int n, T* a, lapack_int lda,
+                                            TiledArray::detail::real_t<T>* sva,
+                                            T* u, lapack_int ldu, T* v,
+                                            lapack_int ldv) {
+  using real_type = TiledArray::detail::real_t<T>;
+  // 'F': high relative accuracy also if the rows are badly scaled, not only
+  // the columns; 'R': the range of singular values that LAPACK recommends; do
+  // not consider decomposing the transpose instead; do not perturb
+  const char joba = 'F', jobr = 'R', jobt = 'N', jobp = 'N';
+  lapack_int info = 0;
+  // LAPACK before 3.7.0 has no workspace query for xGEJSV: these sizes meet
+  // the documented requirements of every version, for every job
+  std::vector<lapack_int> iwork(std::max<lapack_int>(4, m + 3 * n));
+  real_type scale;
+  if constexpr (TiledArray::detail::is_complex_v<T>) {
+    lapack_int lwork = std::max<lapack_int>(2, 6 * n + 2 * n * n + m);
+    lapack_int lrwork = std::max<lapack_int>(7, 2 * m + 2 * n);
+    std::vector<T> work(lwork);
+    std::vector<real_type> rwork(lrwork);
+    if constexpr (std::is_same_v<real_type, double>)
+      LAPACK_zgejsv(&joba, &jobu, &jobv, &jobr, &jobt, &jobp, &m, &n,
+                    (lapack_complex_double*)a, &lda, sva,
+                    (lapack_complex_double*)u, &ldu, (lapack_complex_double*)v,
+                    &ldv, (lapack_complex_double*)work.data(), &lwork,
+                    rwork.data(), &lrwork, iwork.data(), &info);
+    else
+      LAPACK_cgejsv(&joba, &jobu, &jobv, &jobr, &jobt, &jobp, &m, &n,
+                    (lapack_complex_float*)a, &lda, sva,
+                    (lapack_complex_float*)u, &ldu, (lapack_complex_float*)v,
+                    &ldv, (lapack_complex_float*)work.data(), &lwork,
+                    rwork.data(), &lrwork, iwork.data(), &info);
+    scale = rwork[0] / rwork[1];
+  } else {
+    lapack_int lwork = std::max<lapack_int>({7, 2 * m + n, 6 * n + 2 * n * n});
+    std::vector<T> work(lwork);
+    if constexpr (std::is_same_v<T, double>)
+      LAPACK_dgejsv(&joba, &jobu, &jobv, &jobr, &jobt, &jobp, &m, &n, a, &lda,
+                    sva, u, &ldu, v, &ldv, work.data(), &lwork, iwork.data(),
+                    &info);
+    else
+      LAPACK_sgejsv(&joba, &jobu, &jobv, &jobr, &jobt, &jobp, &m, &n, a, &lda,
+                    sva, u, &ldu, v, &ldv, work.data(), &lwork, iwork.data(),
+                    &info);
+    scale = work[0] / work[1];
+  }
+  if (info != 0) TA_LAPACK_ERROR(gejsv);
+  return scale;
+}
+
+}  // namespace
+
+template <typename T>
+void robust_svd(Job jobu, Job jobvt, Matrix<T>& A,
+                std::vector<TiledArray::detail::real_t<T>>& S, Matrix<T>* U,
+                Matrix<T>* VT) {
+  for (const Job job : {jobu, jobvt})
+    if (job != Job::NoVec and job != Job::SomeVec and job != Job::AllVec)
+      TA_LAPACK_ERROR("robust_svd: a job must be NoVec, SomeVec or AllVec");
+  if (jobu != Job::NoVec and (not U))
+    TA_LAPACK_ERROR("Requested left singular vectors with null U input");
+  if (jobvt != Job::NoVec and (not VT))
+    TA_LAPACK_ERROR("Requested right singular vectors with null VT input");
+
+  const Eigen::Index m = A.rows();
+  const Eigen::Index n = A.cols();
+  const Eigen::Index k = std::min(m, n);
+  S.resize(k);
+  if (k == 0) {  // no singular values: any orthonormal vectors will do
+    if (jobu != Job::NoVec)
+      *U = Matrix<T>::Identity(m, jobu == Job::AllVec ? m : 0);
+    if (jobvt != Job::NoVec)
+      *VT = Matrix<T>::Identity(jobvt == Job::AllVec ? n : 0, n);
+    return;
+  }
+
+  // xGEJSV takes a matrix with at least as many rows as columns: of a matrix
+  // with fewer, decompose the adjoint, whose left (right) singular vectors are
+  // the right (left) singular vectors of the matrix
+  const bool adjoint = m < n;
+  Matrix<T> A_adjoint;
+  if (adjoint) A_adjoint = A.adjoint();
+  Matrix<T>& B = adjoint ? A_adjoint : A;
+  // xGEJSV returns the right singular vectors, not their adjoint
+  Matrix<T> V;
+  const Job job_left = adjoint ? jobvt : jobu;
+  const Job job_right = adjoint ? jobu : jobvt;
+  Matrix<T>* left = adjoint ? &V : U;
+  Matrix<T>* right = adjoint ? U : &V;
+  const lapack_int mb = B.rows();
+  const lapack_int nb = B.cols();
+
+  T not_referenced;
+  char job_left_char = 'N', job_right_char = 'N';
+  T* l = &not_referenced;
+  T* r = &not_referenced;
+  lapack_int ldl = 1, ldr = 1;
+  if (job_left != Job::NoVec) {
+    // 'U': the nb vectors of the singular values, 'F': all mb
+    job_left_char = (job_left == Job::AllVec) ? 'F' : 'U';
+    left->resize(mb, job_left == Job::AllVec ? mb : nb);
+    l = left->data();
+    ldl = mb;
+  }
+  if (job_right != Job::NoVec) {  // all nb, which is also min(m,n)
+    job_right_char = 'V';
+    right->resize(nb, nb);
+    r = right->data();
+    ldr = nb;
+  }
+
+  const auto scale = gejsv_fortran(job_left_char, job_right_char, mb, nb,
+                                   B.data(), mb, S.data(), l, ldl, r, ldr);
+  if (scale != 1)
+    for (auto& s : S) s *= scale;
+  if (jobvt != Job::NoVec) *VT = V.adjoint();
+}
+
 template <typename T>
 void lu_solve(Matrix<T>& A, Matrix<T>& B) {
   integer n = A.rows();
@@ -284,5 +412,16 @@ TA_LAPACK_EXPLICIT(Matrix<double>, std::vector<double>, double );
 TA_LAPACK_EXPLICIT(Matrix<float>, std::vector<float>, float);
 TA_LAPACK_EXPLICIT(Matrix<std::complex<double>>, std::vector<double>, double);
 TA_LAPACK_EXPLICIT(Matrix<std::complex<float>>, std::vector<float>, float);
+
+#define TA_LAPACK_EXPLICIT_ROBUST_SVD(MATRIX, VECTOR) \
+  template void robust_svd(Job, Job, MATRIX&, VECTOR&, MATRIX*, MATRIX*)
+
+TA_LAPACK_EXPLICIT_ROBUST_SVD(Matrix<double>, std::vector<double>);
+TA_LAPACK_EXPLICIT_ROBUST_SVD(Matrix<float>, std::vector<float>);
+#ifdef TILEDARRAY_HAS_COMPLEX_ROBUST_SVD
+TA_LAPACK_EXPLICIT_ROBUST_SVD(Matrix<std::complex<double>>,
+                              std::vector<double>);
+TA_LAPACK_EXPLICIT_ROBUST_SVD(Matrix<std::complex<float>>, std::vector<float>);
+#endif
 
 }  // namespace TiledArray::math::linalg::rank_local

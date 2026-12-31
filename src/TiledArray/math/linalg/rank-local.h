@@ -63,6 +63,51 @@ void svd(Matrix<T> &A, std::vector<TiledArray::detail::real_t<T>> &S,
   svd(U ? Job::AllVec : Job::NoVec, VT ? Job::AllVec : Job::NoVec, A, S, U, VT);
 }
 
+/// defined if robust_svd() is available for complex matrices: LAPACK has had
+/// the complex xGEJSV since version 3.6.0
+#if defined(LAPACK_VERSION) && LAPACK_VERSION >= 30600
+#define TILEDARRAY_HAS_COMPLEX_ROBUST_SVD 1
+#endif
+
+/// Singular value decomposition by the preconditioned Jacobi method (LAPACK
+/// xGEJSV), \f$ A = U \, \mathrm{diag}(S) \, V^\dagger \f$
+
+/// svd() (LAPACK xGESVD, by QR iteration) computes every singular value with
+/// an error proportional to the largest one. This computes the singular values
+/// and vectors to high relative accuracy, the small ones too, if \p A is a
+/// well-conditioned matrix whose rows and columns are scaled arbitrarily
+/// (xGEJSV is called with `JOBA = 'F'`). It is the costlier of the two. The
+/// arguments are those of svd().
+/// \param[in] jobu which left singular vectors to compute: `Job::NoVec` (none),
+///            `Job::SomeVec` (the `min(m,n)` that belong to the singular
+///            values) or `Job::AllVec` (all `m`)
+/// \param[in] jobvt which right singular vectors to compute: `Job::NoVec`,
+///            `Job::SomeVec` (`min(m,n)`) or `Job::AllVec` (all `n`)
+/// \param[in,out] A on entry, the `m` by `n` matrix, of any shape; destroyed on
+///                exit
+/// \param[out] S the `min(m,n)` singular values, in nonincreasing order
+/// \param[out] U the left singular vectors, as columns; not referenced if
+///               \p jobu is `Job::NoVec`
+/// \param[out] VT the adjoints of the right singular vectors, as rows; not
+///                referenced if \p jobvt is `Job::NoVec`
+/// \note for complex \p T this is available only if
+///       `TILEDARRAY_HAS_COMPLEX_ROBUST_SVD` is defined
+/// \throw lapack::Error if xGEJSV does not converge, or if singular vectors are
+///        requested with a null \p U or \p VT
+template <typename T>
+void robust_svd(Job jobu, Job jobvt, Matrix<T> &A,
+                std::vector<TiledArray::detail::real_t<T>> &S, Matrix<T> *U,
+                Matrix<T> *VT);
+
+/// robust_svd() for all left singular vectors if \p U is not null, and all
+/// right singular vectors if \p VT is not null
+template <typename T>
+void robust_svd(Matrix<T> &A, std::vector<TiledArray::detail::real_t<T>> &S,
+                Matrix<T> *U, Matrix<T> *VT) {
+  robust_svd(U ? Job::AllVec : Job::NoVec, VT ? Job::AllVec : Job::NoVec, A, S,
+             U, VT);
+}
+
 template <typename T>
 void lu_solve(Matrix<T> &A, Matrix<T> &B);
 
