@@ -1124,7 +1124,7 @@ namespace {
 /// a full-rank \p m by \p n matrix with entries of order 1, the same in every
 /// run
 template <typename T>
-rank_local::Matrix<T> robust_svd_test_matrix(Eigen::Index m, Eigen::Index n) {
+rank_local::Matrix<T> jacobi_svd_test_matrix(Eigen::Index m, Eigen::Index n) {
   using real_type = TA::detail::real_t<T>;
   std::mt19937 engine(17 + 101 * m + n);
   std::uniform_real_distribution<real_type> dist(-1, 1);
@@ -1139,15 +1139,15 @@ rank_local::Matrix<T> robust_svd_test_matrix(Eigen::Index m, Eigen::Index n) {
   return A;
 }
 
-/// checks rank_local::robust_svd of an \p m by \p n matrix for every
+/// checks rank_local::jacobi_svd of an \p m by \p n matrix for every
 /// combination of the singular vectors that can be requested
 template <typename T>
-void robust_svd_test(Eigen::Index m, Eigen::Index n) {
+void jacobi_svd_test(Eigen::Index m, Eigen::Index n) {
   using real_type = TA::detail::real_t<T>;
   using Matrix = rank_local::Matrix<T>;
   using Job = rank_local::Job;
   const Eigen::Index k = std::min(m, n);
-  const Matrix A = robust_svd_test_matrix<T>(m, n);
+  const Matrix A = jacobi_svd_test_matrix<T>(m, n);
   const real_type tol =
       100 * std::max(m, n) * std::numeric_limits<real_type>::epsilon();
   const real_type norm = A.norm();
@@ -1166,7 +1166,7 @@ void robust_svd_test(Eigen::Index m, Eigen::Index n) {
                               << " jobvt=" << char(jobvt)) {
         Matrix A_copy = A, U, VT;
         std::vector<real_type> S;
-        rank_local::robust_svd(jobu, jobvt, A_copy, S, &U, &VT);
+        rank_local::jacobi_svd(jobu, jobvt, A_copy, S, &U, &VT);
 
         BOOST_REQUIRE_EQUAL(S.size(), static_cast<std::size_t>(k));
         for (Eigen::Index i = 0; i != k; ++i) {
@@ -1205,11 +1205,11 @@ void robust_svd_test(Eigen::Index m, Eigen::Index n) {
   {
     Matrix A_copy = A, U, VT;
     std::vector<real_type> S;
-    rank_local::robust_svd<T>(A_copy, S, &U, &VT);
+    rank_local::jacobi_svd<T>(A_copy, S, &U, &VT);
     BOOST_CHECK_EQUAL(U.cols(), m);
     BOOST_CHECK_EQUAL(VT.rows(), n);
     A_copy = A;
-    rank_local::robust_svd<T>(A_copy, S, nullptr, nullptr);
+    rank_local::jacobi_svd<T>(A_copy, S, nullptr, nullptr);
     BOOST_REQUIRE_EQUAL(S.size(), static_cast<std::size_t>(k));
     for (Eigen::Index i = 0; i != k; ++i)
       BOOST_CHECK_SMALL(S[i] - S_ref[i], tol * S_ref[0]);
@@ -1218,15 +1218,15 @@ void robust_svd_test(Eigen::Index m, Eigen::Index n) {
 
 }  // namespace
 
-BOOST_AUTO_TEST_CASE(robust_svd_rank_local) {
+BOOST_AUTO_TEST_CASE(jacobi_svd_rank_local) {
   // more rows than columns, square, and fewer rows than columns
   for (const auto& [m, n] :
        {std::pair{7, 4}, std::pair{5, 5}, std::pair{4, 7}, std::pair{1, 1}}) {
-    robust_svd_test<double>(m, n);
-    robust_svd_test<float>(m, n);
-#ifdef TILEDARRAY_HAS_COMPLEX_ROBUST_SVD
-    robust_svd_test<std::complex<double>>(m, n);
-    robust_svd_test<std::complex<float>>(m, n);
+    jacobi_svd_test<double>(m, n);
+    jacobi_svd_test<float>(m, n);
+#ifdef TILEDARRAY_HAS_COMPLEX_JACOBI_SVD
+    jacobi_svd_test<std::complex<double>>(m, n);
+    jacobi_svd_test<std::complex<float>>(m, n);
 #endif
   }
 
@@ -1236,26 +1236,26 @@ BOOST_AUTO_TEST_CASE(robust_svd_rank_local) {
   {
     Matrix A(3, 0), U, VT;
     std::vector<double> S{1.0};
-    rank_local::robust_svd(A, S, &U, &VT);
+    rank_local::jacobi_svd(A, S, &U, &VT);
     BOOST_CHECK(S.empty());
     BOOST_CHECK(U.isApprox(Matrix::Identity(3, 3)));
     BOOST_CHECK_EQUAL(VT.size(), 0);
   }
   // singular vectors need somewhere to go
   {
-    Matrix A = robust_svd_test_matrix<double>(3, 2), U;
+    Matrix A = jacobi_svd_test_matrix<double>(3, 2), U;
     std::vector<double> S;
     Matrix* const null = nullptr;
     BOOST_CHECK_THROW(
-        rank_local::robust_svd(Job::SomeVec, Job::NoVec, A, S, null, null),
+        rank_local::jacobi_svd(Job::SomeVec, Job::NoVec, A, S, null, null),
         lapack::Error);
     BOOST_CHECK_THROW(
-        rank_local::robust_svd(Job::NoVec, Job::AllVec, A, S, &U, null),
+        rank_local::jacobi_svd(Job::NoVec, Job::AllVec, A, S, &U, null),
         lapack::Error);
   }
 }
 
-BOOST_AUTO_TEST_CASE(robust_svd_relative_accuracy) {
+BOOST_AUTO_TEST_CASE(jacobi_svd_relative_accuracy) {
   using Matrix = rank_local::Matrix<double>;
   using Job = rank_local::Job;
   // A = Q R D P: Q has orthonormal columns, R is unit upper triangular (well
@@ -1266,7 +1266,7 @@ BOOST_AUTO_TEST_CASE(robust_svd_relative_accuracy) {
   // to any relative accuracy unless its columns are ordered by decreasing
   // scale.
   const Eigen::Index m = 6, n = 4;
-  Matrix Q = robust_svd_test_matrix<double>(m, n), R_not_used;
+  Matrix Q = jacobi_svd_test_matrix<double>(m, n), R_not_used;
   rank_local::householder_qr<true>(Q, R_not_used);
   Matrix R = Matrix::Identity(n, n);
   for (Eigen::Index c = 0; c != n; ++c)
@@ -1286,7 +1286,7 @@ BOOST_AUTO_TEST_CASE(robust_svd_relative_accuracy) {
 
       Matrix A_copy = A, U, VT;
       std::vector<double> S;
-      rank_local::robust_svd(Job::SomeVec, Job::SomeVec, A_copy, S, &U, &VT);
+      rank_local::jacobi_svd(Job::SomeVec, Job::SomeVec, A_copy, S, &U, &VT);
 
       BOOST_REQUIRE_EQUAL(S.size(), static_cast<std::size_t>(n));
       const Eigen::Map<const Eigen::VectorXd> sigma(S.data(), n);
@@ -1303,7 +1303,7 @@ BOOST_AUTO_TEST_CASE(robust_svd_relative_accuracy) {
   }
 }
 
-BOOST_AUTO_TEST_CASE(robust_svd_array) {
+BOOST_AUTO_TEST_CASE(jacobi_svd_array) {
   GlobalFixture::world->gop.fence();
 
   auto trange = gen_trange(N, {128ul});
@@ -1325,23 +1325,23 @@ BOOST_AUTO_TEST_CASE(robust_svd_array) {
   };
 
   {
-    auto S = TA::robust_svd<TA::SVD::ValuesOnly>(ref_ta, trange, trange);
+    auto S = TA::jacobi_svd<TA::SVD::ValuesOnly>(ref_ta, trange, trange);
     check_singular_values(S);
   }
   {
-    auto [S, U] = TA::robust_svd<TA::SVD::LeftVectors>(ref_ta, trange, trange);
+    auto [S, U] = TA::jacobi_svd<TA::SVD::LeftVectors>(ref_ta, trange, trange);
     check_singular_values(S);
     BOOST_CHECK(U.trange() == trange);
   }
   {
     auto [S, VT] =
-        TA::robust_svd<TA::SVD::RightVectors>(ref_ta, trange, trange);
+        TA::jacobi_svd<TA::SVD::RightVectors>(ref_ta, trange, trange);
     check_singular_values(S);
     BOOST_CHECK(VT.trange() == trange);
   }
   {
     auto [S, U, VT] =
-        TA::robust_svd<TA::SVD::AllVectors>(ref_ta, trange, trange);
+        TA::jacobi_svd<TA::SVD::AllVectors>(ref_ta, trange, trange);
     check_singular_values(S);
 
     // A = U S VT
@@ -1357,7 +1357,7 @@ BOOST_AUTO_TEST_CASE(robust_svd_array) {
     const auto backend = TA::get_linalg_backend();
     TA::set_linalg_backend(TA::LinearAlgebraBackend::ScaLAPACK);
     BOOST_CHECK_THROW(
-        TA::robust_svd<TA::SVD::ValuesOnly>(ref_ta, trange, trange),
+        TA::jacobi_svd<TA::SVD::ValuesOnly>(ref_ta, trange, trange),
         TA::Exception);
     TA::set_linalg_backend(backend);
   }

@@ -277,12 +277,12 @@ TiledArray::detail::real_t<T> gejsv_fortran(char jobu, char jobv, lapack_int m,
 }  // namespace
 
 template <typename T>
-void robust_svd(Job jobu, Job jobvt, Matrix<T>& A,
+void jacobi_svd(Job jobu, Job jobvt, Matrix<T>& A,
                 std::vector<TiledArray::detail::real_t<T>>& S, Matrix<T>* U,
                 Matrix<T>* VT) {
   for (const Job job : {jobu, jobvt})
     if (job != Job::NoVec and job != Job::SomeVec and job != Job::AllVec)
-      TA_LAPACK_ERROR("robust_svd: a job must be NoVec, SomeVec or AllVec");
+      TA_LAPACK_ERROR("jacobi_svd: a job must be NoVec, SomeVec or AllVec");
   if (jobu != Job::NoVec and (not U))
     TA_LAPACK_ERROR("Requested left singular vectors with null U input");
   if (jobvt != Job::NoVec and (not VT))
@@ -413,15 +413,15 @@ TA_LAPACK_EXPLICIT(Matrix<float>, std::vector<float>, float);
 TA_LAPACK_EXPLICIT(Matrix<std::complex<double>>, std::vector<double>, double);
 TA_LAPACK_EXPLICIT(Matrix<std::complex<float>>, std::vector<float>, float);
 
-#define TA_LAPACK_EXPLICIT_ROBUST_SVD(MATRIX, VECTOR) \
-  template void robust_svd(Job, Job, MATRIX&, VECTOR&, MATRIX*, MATRIX*)
+#define TA_LAPACK_EXPLICIT_JACOBI_SVD(MATRIX, VECTOR) \
+  template void jacobi_svd(Job, Job, MATRIX&, VECTOR&, MATRIX*, MATRIX*)
 
-TA_LAPACK_EXPLICIT_ROBUST_SVD(Matrix<double>, std::vector<double>);
-TA_LAPACK_EXPLICIT_ROBUST_SVD(Matrix<float>, std::vector<float>);
-#ifdef TILEDARRAY_HAS_COMPLEX_ROBUST_SVD
-TA_LAPACK_EXPLICIT_ROBUST_SVD(Matrix<std::complex<double>>,
+TA_LAPACK_EXPLICIT_JACOBI_SVD(Matrix<double>, std::vector<double>);
+TA_LAPACK_EXPLICIT_JACOBI_SVD(Matrix<float>, std::vector<float>);
+#ifdef TILEDARRAY_HAS_COMPLEX_JACOBI_SVD
+TA_LAPACK_EXPLICIT_JACOBI_SVD(Matrix<std::complex<double>>,
                               std::vector<double>);
-TA_LAPACK_EXPLICIT_ROBUST_SVD(Matrix<std::complex<float>>, std::vector<float>);
+TA_LAPACK_EXPLICIT_JACOBI_SVD(Matrix<std::complex<float>>, std::vector<float>);
 #endif
 
 }  // namespace TiledArray::math::linalg::rank_local

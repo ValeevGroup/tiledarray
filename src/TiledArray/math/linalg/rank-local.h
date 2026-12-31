@@ -63,10 +63,10 @@ void svd(Matrix<T> &A, std::vector<TiledArray::detail::real_t<T>> &S,
   svd(U ? Job::AllVec : Job::NoVec, VT ? Job::AllVec : Job::NoVec, A, S, U, VT);
 }
 
-/// defined if robust_svd() is available for complex matrices: LAPACK has had
+/// defined if jacobi_svd() is available for complex matrices: LAPACK has had
 /// the complex xGEJSV since version 3.6.0
 #if defined(LAPACK_VERSION) && LAPACK_VERSION >= 30600
-#define TILEDARRAY_HAS_COMPLEX_ROBUST_SVD 1
+#define TILEDARRAY_HAS_COMPLEX_JACOBI_SVD 1
 #endif
 
 /// Singular value decomposition by the preconditioned Jacobi method (LAPACK
@@ -91,20 +91,20 @@ void svd(Matrix<T> &A, std::vector<TiledArray::detail::real_t<T>> &S,
 /// \param[out] VT the adjoints of the right singular vectors, as rows; not
 ///                referenced if \p jobvt is `Job::NoVec`
 /// \note for complex \p T this is available only if
-///       `TILEDARRAY_HAS_COMPLEX_ROBUST_SVD` is defined
+///       `TILEDARRAY_HAS_COMPLEX_JACOBI_SVD` is defined
 /// \throw lapack::Error if xGEJSV does not converge, or if singular vectors are
 ///        requested with a null \p U or \p VT
 template <typename T>
-void robust_svd(Job jobu, Job jobvt, Matrix<T> &A,
+void jacobi_svd(Job jobu, Job jobvt, Matrix<T> &A,
                 std::vector<TiledArray::detail::real_t<T>> &S, Matrix<T> *U,
                 Matrix<T> *VT);
 
-/// robust_svd() for all left singular vectors if \p U is not null, and all
+/// jacobi_svd() for all left singular vectors if \p U is not null, and all
 /// right singular vectors if \p VT is not null
 template <typename T>
-void robust_svd(Matrix<T> &A, std::vector<TiledArray::detail::real_t<T>> &S,
+void jacobi_svd(Matrix<T> &A, std::vector<TiledArray::detail::real_t<T>> &S,
                 Matrix<T> *U, Matrix<T> *VT) {
-  robust_svd(U ? Job::AllVec : Job::NoVec, VT ? Job::AllVec : Job::NoVec, A, S,
+  jacobi_svd(U ? Job::AllVec : Job::NoVec, VT ? Job::AllVec : Job::NoVec, A, S,
              U, VT);
 }
 

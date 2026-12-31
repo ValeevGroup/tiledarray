@@ -41,26 +41,26 @@ auto svd(const Array& A, TiledRange u_trange = TiledRange(),
                                          A);
 }
 
-/// The singular value decomposition to high relative accuracy, see
-/// non_distributed::robust_svd(). Used as svd().
+/// The singular value decomposition by the preconditioned Jacobi method, to
+/// high relative accuracy; see non_distributed::jacobi_svd(). Used as svd().
 
 /// \throw TiledArray::Exception if the ScaLAPACK or the TTG linear algebra
 ///        backend is requested: only LAPACK provides this decomposition
 template <SVD::Vectors Vectors, typename Array>
-auto robust_svd(const Array& A, TiledRange u_trange = TiledRange(),
+auto jacobi_svd(const Array& A, TiledRange u_trange = TiledRange(),
                 TiledRange vt_trange = TiledRange()) {
   TA_MAX_THREADS;
   if (get_linalg_backend() == LinearAlgebraBackend::TTG)
-    TA_EXCEPTION("robust_svd is not provided by the TTG backend");
+    TA_EXCEPTION("jacobi_svd is not provided by the TTG backend");
   if (get_linalg_backend() == LinearAlgebraBackend::ScaLAPACK)
-    TA_EXCEPTION("robust_svd is not provided by the ScaLAPACK backend");
-  return non_distributed::robust_svd<Vectors>(A, u_trange, vt_trange);
+    TA_EXCEPTION("jacobi_svd is not provided by the ScaLAPACK backend");
+  return non_distributed::jacobi_svd<Vectors>(A, u_trange, vt_trange);
 }
 
 }  // namespace TiledArray::math::linalg
 
 namespace TiledArray {
-using TiledArray::math::linalg::robust_svd;
+using TiledArray::math::linalg::jacobi_svd;
 using TiledArray::math::linalg::svd;
 }  // namespace TiledArray
 

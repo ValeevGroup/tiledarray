@@ -107,13 +107,13 @@ auto svd(const Array& A, TiledRange u_trange = TiledRange(),
  *  svd() computes every singular value with an error proportional to the
  *  largest one. This computes the singular values and vectors to high relative
  *  accuracy, the small ones too, if the matrix is well conditioned up to a
- *  scaling of its rows and columns; see rank_local::robust_svd(). Used as
+ *  scaling of its rows and columns; see rank_local::jacobi_svd(). Used as
  *  svd():
  *
- *  auto S          = robust_svd<SVD::Vectors::ValuesOnly>  (A, ...)
- *  auto [S, U]     = robust_svd<SVD::Vectors::LeftVectors> (A, ...)
- *  auto [S, VT]    = robust_svd<SVD::Vectors::RightVectors>(A, ...)
- *  auto [S, U, VT] = robust_svd<SVD::Vectors::AllVectors>  (A, ...)
+ *  auto S          = jacobi_svd<SVD::Vectors::ValuesOnly>  (A, ...)
+ *  auto [S, U]     = jacobi_svd<SVD::Vectors::LeftVectors> (A, ...)
+ *  auto [S, VT]    = jacobi_svd<SVD::Vectors::RightVectors>(A, ...)
+ *  auto [S, U, VT] = jacobi_svd<SVD::Vectors::AllVectors>  (A, ...)
  *
  *  @tparam Array Input array type
  *
@@ -126,7 +126,7 @@ auto svd(const Array& A, TiledRange u_trange = TiledRange(),
  * input array as std::vector and in TA format, respectively.
  */
 template <SVD::Vectors Vectors, typename Array>
-auto robust_svd(const Array& A, TiledRange u_trange = TiledRange(),
+auto jacobi_svd(const Array& A, TiledRange u_trange = TiledRange(),
                 TiledRange vt_trange = TiledRange()) {
   using T = typename Array::numeric_type;
   using TS = typename Array::scalar_type;
@@ -145,7 +145,7 @@ auto robust_svd(const Array& A, TiledRange u_trange = TiledRange(),
   if constexpr (need_u) U = std::make_unique<Matrix>();
   if constexpr (need_vt) VT = std::make_unique<Matrix>();
 
-  TA_LAPACK_ON_RANK_ZERO(robust_svd, world, A_eig, S, U.get(), VT.get());
+  TA_LAPACK_ON_RANK_ZERO(jacobi_svd, world, A_eig, S, U.get(), VT.get());
 
   world.gop.broadcast_serializable(S, 0);
   if (U) world.gop.broadcast_serializable(*U, 0);
