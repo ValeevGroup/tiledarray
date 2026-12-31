@@ -98,6 +98,76 @@ auto svd(const Array& A, TiledRange u_trange = TiledRange(),
   if constexpr (!need_u && !need_vt) return S;
 }
 
+/**
+ *  @brief Compute the singular value decomposition (SVD) to high relative
+ *  accuracy, by the preconditioned Jacobi method (LAPACK xGEJSV)
+ *
+ *  A(i,j) = S(k) U(i,k) conj(V(j,k))
+ *
+ *  svd() computes every singular value with an error proportional to the
+ *  largest one. This computes the singular values and vectors to high relative
+ *  accuracy, the small ones too, if the matrix is well conditioned up to a
+ *  scaling of its rows and columns; see rank_local::jacobi_svd(). Used as
+ *  svd():
+ *
+ *  auto S          = jacobi_svd<SVD::Vectors::ValuesOnly>  (A, ...)
+ *  auto [S, U]     = jacobi_svd<SVD::Vectors::LeftVectors> (A, ...)
+ *  auto [S, VT]    = jacobi_svd<SVD::Vectors::RightVectors>(A, ...)
+ *  auto [S, U, VT] = jacobi_svd<SVD::Vectors::AllVectors>  (A, ...)
+ *
+ *  @tparam Array Input array type
+ *
+ *  @param[in] A           Input array to be decomposed. Must be rank-2
+ *  @param[in] u_trange    TiledRange for resulting left singular vectors.
+ *  @param[in] vt_trange   TiledRange for resulting right singular vectors
+ * (transposed).
+ *
+ *  @returns A tuple containing the singular values and singular vectors of
+ * input array as std::vector and in TA format, respectively.
+ */
+template <SVD::Vectors Vectors, typename Array>
+auto jacobi_svd(const Array& A, TiledRange u_trange = TiledRange(),
+                TiledRange vt_trange = TiledRange()) {
+  using T = typename Array::numeric_type;
+  using TS = typename Array::scalar_type;
+  using Matrix = linalg::rank_local::Matrix<T>;
+
+  World& world = A.world();
+  auto A_eig = detail::make_matrix(A);
+
+  constexpr bool svd_all_vectors = (Vectors == SVD::AllVectors);
+  constexpr bool need_u = (Vectors == SVD::LeftVectors) or svd_all_vectors;
+  constexpr bool need_vt = (Vectors == SVD::RightVectors) or svd_all_vectors;
+
+  std::vector<TS> S;
+  std::unique_ptr<Matrix> U, VT;
+
+  if constexpr (need_u) U = std::make_unique<Matrix>();
+  if constexpr (need_vt) VT = std::make_unique<Matrix>();
+
+  TA_LAPACK_ON_RANK_ZERO(jacobi_svd, world, A_eig, S, U.get(), VT.get());
+
+  world.gop.broadcast_serializable(S, 0);
+  if (U) world.gop.broadcast_serializable(*U, 0);
+  if (VT) world.gop.broadcast_serializable(*VT, 0);
+
+  auto make_array = [&world](auto&&... args) {
+    return eigen_to_array<Array>(world, args...);
+  };
+
+  if constexpr (need_u && need_vt) {
+    return std::tuple(S, make_array(u_trange, *U), make_array(vt_trange, *VT));
+  }
+  if constexpr (need_u && !need_vt) {
+    return std::tuple(S, make_array(u_trange, *U));
+  }
+  if constexpr (!need_u && need_vt) {
+    return std::tuple(S, make_array(vt_trange, *VT));
+  }
+
+  if constexpr (!need_u && !need_vt) return S;
+}
+
 }  // namespace TiledArray::math::linalg::non_distributed
 
 #endif  // TILEDARRAY_MATH_LINALG_NON_DISTRIBUTED_SVD_H__INCLUDED
